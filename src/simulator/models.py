@@ -8,6 +8,32 @@ def _round_or_blank(value: float | None) -> object:
 
 
 @dataclass(frozen=True, slots=True)
+class Stage1Result:
+    method: str
+    feasible: bool
+    total_cost: float | None
+    gpu_rental: float | None
+    model_storage: float | None
+    data_storage: float | None
+    delay_penalty: float | None
+    unmet_penalty: float | None
+    runtime_seconds: float
+
+    def as_row(self) -> dict[str, object]:
+        return {
+            "method": self.method,
+            "feasible": int(self.feasible),
+            "total_cost": _round_or_blank(self.total_cost),
+            "gpu_rental": _round_or_blank(self.gpu_rental),
+            "model_storage": _round_or_blank(self.model_storage),
+            "data_storage": _round_or_blank(self.data_storage),
+            "delay_penalty": _round_or_blank(self.delay_penalty),
+            "unmet_penalty": _round_or_blank(self.unmet_penalty),
+            "runtime_seconds": round(self.runtime_seconds, 6),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class WindowResult:
     window_index: int
     load_multiplier: float
@@ -48,6 +74,8 @@ class HorizonSummary:
     mean_cost_per_window: float
     mean_runtime_seconds: float
     violation_rate: float
+    stage1_total_cost: float | None
+    stage1_runtime_seconds: float | None
 
     def as_row(self) -> dict[str, object]:
         return {
@@ -58,4 +86,6 @@ class HorizonSummary:
             "mean_cost_per_window": round(self.mean_cost_per_window, 4),
             "mean_runtime_seconds": round(self.mean_runtime_seconds, 6),
             "violation_rate_percent": round(100.0 * self.violation_rate, 3),
+            "stage1_total_cost": _round_or_blank(self.stage1_total_cost),
+            "stage1_runtime_seconds": _round_or_blank(self.stage1_runtime_seconds),
         }

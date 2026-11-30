@@ -6,9 +6,11 @@ from typing import Sequence
 
 from llm_resource_allocation.algorithms.gh_phase1 import GHPhase1Config
 from llm_resource_allocation.domain.types import ProblemInstance
+from llm_resource_allocation.math.placement import PlacementDecisionState
 
-from simulator.adapters import RESIDUAL_TOLERANCE, SOLVERS
-from simulator.models import HorizonSummary, WindowResult
+from simulator.adapters import RESIDUAL_TOLERANCE, STAGE1_SOLVERS
+from simulator.models import HorizonSummary, Stage1Result, WindowResult
+from simulator.routing_optimizer import solve_routing_lp
 
 
 def scale_instance_load(
@@ -21,60 +23,80 @@ def scale_instance_load(
     return replace(base, queries=scaled_queries)
 
 
-def run_window(
+def _run_stage1(
     base: ProblemInstance,
-    window_index: int,
-    load_multiplier: float,
     method: str,
     phase1: GHPhase1Config,
     seed: int,
     *,
     milp_time_limit: float | None = None,
-) -> WindowResult:
-    if method not in SOLVERS:
+    agh_seeds: int = 1,
+) -> tuple[Stage1Result, PlacementDecisionState | None]:
+    if method not in STAGE1_SOLVERS:
         raise ValueError(
-            f"unknown method {method!r}; choose from {sorted(SOLVERS)}"
+            f"unknown method {method!r}; choose from {sorted(STAGE1_SOLVERS)}"
         )
-    instance = scale_instance_load(base, load_multiplier)
-    solver = SOLVERS[method]
-
+    solver = STAGE1_SOLVERS[method]
     start = time.perf_counter()
-    if method == "milp" and milp_time_limit is not None:
-        feasible, breakdown, residual = solver(instance, phase1, seed,
-                                               time_limit=milp_time_limit)
-    else:
-        feasible, breakdown, residual = solver(instance, phase1, seed)
+    feasible, breakdown, placement = solver(
+        base, phase1, seed,
+        milp_time_limit=milp_time_limit,
+        agh_seeds=agh_seeds,
+    )
     elapsed = time.perf_counter() - start
 
     if breakdown is None:
-        return WindowResult(
-            window_index=window_index,
-            load_multiplier=load_multiplier,
-            method=method,
-            feasible=False,
-            total_cost=None,
-            gpu_rental=None,
-            model_storage=None,
-            data_storage=None,
-            delay_penalty=None,
-            unmet_penalty=None,
-            total_residual_demand=residual,
+        result = Stage1Result(
+            method=method, feasible=False,
+            total_cost=None, gpu_rental=None, model_storage=None,
+            data_storage=None, delay_penalty=None, unmet_penalty=None,
             runtime_seconds=elapsed,
         )
+        return result, None
 
-    return WindowResult(
-        window_index=window_index,
-        load_multiplier=load_multiplier,
-        method=method,
-        feasible=feasible,
+    result = Stage1Result(
+        method=method, feasible=feasible,
         total_cost=breakdown.total,
         gpu_rental=breakdown.gpu_rental_cost,
         model_storage=breakdown.model_storage_cost,
         data_storage=breakdown.data_storage_cost,
         delay_penalty=breakdown.delay_penalty,
         unmet_penalty=breakdown.unmet_demand_penalty,
-        total_residual_demand=residual,
         runtime_seconds=elapsed,
+    )
+    return result, placement
+
+
+def _run_stage2_window(
+    base: ProblemInstance,
+    window_index: int,
+    load_multiplier: float,
+    method: str,
+    placement: PlacementDecisionState,
+) -> WindowResult:
+    instance = scale_instance_load(base, load_multiplier)
+    start = time.perf_counter()
+    feasible, breakdown, residual = solve_routing_lp(instance, placement)
+    elapsed = time.perf_counter() - start
+
+    if breakdown is None:
+        return WindowResult(
+            window_index=window_index, load_multiplier=load_multiplier,
+            method=method, feasible=False,
+            total_cost=None, gpu_rental=None, model_storage=None,
+            data_storage=None, delay_penalty=None, unmet_penalty=None,
+            total_residual_demand=residual, runtime_seconds=elapsed,
+        )
+    return WindowResult(
+        window_index=window_index, load_multiplier=load_multiplier,
+        method=method, feasible=feasible,
+        total_cost=breakdown.total,
+        gpu_rental=breakdown.gpu_rental_cost,
+        model_storage=breakdown.model_storage_cost,
+        data_storage=breakdown.data_storage_cost,
+        delay_penalty=breakdown.delay_penalty,
+        unmet_penalty=breakdown.unmet_demand_penalty,
+        total_residual_demand=residual, runtime_seconds=elapsed,
     )
 
 
@@ -86,27 +108,52 @@ def run_rolling_horizon(
     budget_fraction: float = 0.8,
     seed: int = 37,
     milp_time_limit: float | None = None,
-) -> tuple[list[WindowResult], list[HorizonSummary]]:
+    agh_seeds: int = 1,
+) -> tuple[list[Stage1Result], list[WindowResult], list[HorizonSummary]]:
     phase1 = GHPhase1Config(budget_fraction=budget_fraction)
+    stage1_results: list[Stage1Result] = []
     per_window: list[WindowResult] = []
     summaries: list[HorizonSummary] = []
 
     for method in methods:
+        print(f"  [{method}] Stage 1 — solving on nominal demand ...")
+        s1, placement = _run_stage1(
+            base, method, phase1, seed,
+            milp_time_limit=milp_time_limit,
+            agh_seeds=agh_seeds,
+        )
+        stage1_results.append(s1)
+        print(f"  [{method}] Stage 1 done: cost={s1.total_cost}, "
+              f"feasible={s1.feasible}, time={s1.runtime_seconds:.2f}s")
+
+        if placement is None:
+            print(f"  [{method}] Stage 1 infeasible — skipping Stage 2")
+            summaries.append(_summarize(method, [], s1))
+            continue
+
         method_results: list[WindowResult] = []
         for index, multiplier in enumerate(trace):
-            result = run_window(
-                base, index, multiplier, method, phase1, seed,
-                milp_time_limit=milp_time_limit,
+            print(f"  [{method}] Window {index+1}/{len(trace)} "
+                  f"(load={multiplier:.3f}) ...", end="", flush=True)
+            result = _run_stage2_window(
+                base, index, multiplier, method, placement,
             )
             method_results.append(result)
             per_window.append(result)
+            status = "OK" if result.feasible else "INFEASIBLE"
+            cost_str = f"${result.total_cost:.2f}" if result.total_cost else "N/A"
+            print(f" {status} cost={cost_str} time={result.runtime_seconds:.3f}s")
 
-        summaries.append(_summarize(method, method_results))
+        summaries.append(_summarize(method, method_results, s1))
 
-    return per_window, summaries
+    return stage1_results, per_window, summaries
 
 
-def _summarize(method: str, results: Sequence[WindowResult]) -> HorizonSummary:
+def _summarize(
+    method: str,
+    results: Sequence[WindowResult],
+    stage1: Stage1Result,
+) -> HorizonSummary:
     windows = len(results)
     feasible = [r for r in results if r.feasible and r.total_cost is not None]
     costs = [r.total_cost for r in feasible]
@@ -125,4 +172,6 @@ def _summarize(method: str, results: Sequence[WindowResult]) -> HorizonSummary:
         mean_cost_per_window=mean_cost,
         mean_runtime_seconds=mean_runtime,
         violation_rate=violations / windows if windows else 0.0,
+        stage1_total_cost=stage1.total_cost,
+        stage1_runtime_seconds=stage1.runtime_seconds,
     )

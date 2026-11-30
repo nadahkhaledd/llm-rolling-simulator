@@ -4,7 +4,7 @@ import csv
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from simulator.models import HorizonSummary, WindowResult
+from simulator.models import HorizonSummary, Stage1Result, WindowResult
 
 
 def write_window_csv(results: Sequence[WindowResult], path: str | Path) -> None:
@@ -14,6 +14,11 @@ def write_window_csv(results: Sequence[WindowResult], path: str | Path) -> None:
 
 def write_summary_csv(summaries: Sequence[HorizonSummary], path: str | Path) -> None:
     rows = [s.as_row() for s in summaries]
+    _write_csv(rows, path)
+
+
+def write_stage1_csv(results: Sequence[Stage1Result], path: str | Path) -> None:
+    rows = [r.as_row() for r in results]
     _write_csv(rows, path)
 
 
