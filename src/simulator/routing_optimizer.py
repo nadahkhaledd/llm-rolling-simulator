@@ -46,6 +46,7 @@ def _fix_deployment(model: object, deployment: PlacementDecisionState) -> None:
 def solve_routing_lp(
     instance: ProblemInstance,
     deployment: PlacementDecisionState,
+    solver_backend: SolverBackend = SolverBackend.HIGHS,
 ) -> tuple[bool, ObjectiveBreakdown | None, float]:
     """Fix Stage-1 deployment and solve the routing LP.
 
@@ -55,7 +56,7 @@ def solve_routing_lp(
     model = build_pdm_pyomo_model(problem_data, PaperVersion.V2)
     _fix_deployment(model, deployment)
 
-    solver_cfg = SolverConfig(backend=SolverBackend.HIGHS)
+    solver_cfg = SolverConfig(backend=solver_backend)
     solver_result = solve_pyomo_model(model, solver_cfg)
 
     try:

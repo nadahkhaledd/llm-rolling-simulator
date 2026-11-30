@@ -7,6 +7,7 @@ from typing import Sequence
 from llm_resource_allocation.algorithms.gh_phase1 import GHPhase1Config
 from llm_resource_allocation.domain.types import ProblemInstance
 from llm_resource_allocation.math.placement import PlacementDecisionState
+from llm_resource_allocation.optimization.solver import SolverBackend
 
 from simulator.adapters import RESIDUAL_TOLERANCE, STAGE1_SOLVERS
 from simulator.models import HorizonSummary, Stage1Result, WindowResult
@@ -31,6 +32,7 @@ def _run_stage1(
     *,
     milp_time_limit: float | None = None,
     agh_seeds: int = 1,
+    solver_backend: SolverBackend = SolverBackend.HIGHS,
 ) -> tuple[Stage1Result, PlacementDecisionState | None]:
     if method not in STAGE1_SOLVERS:
         raise ValueError(
@@ -42,6 +44,7 @@ def _run_stage1(
         base, phase1, seed,
         milp_time_limit=milp_time_limit,
         agh_seeds=agh_seeds,
+        solver_backend=solver_backend,
     )
     elapsed = time.perf_counter() - start
 
@@ -73,10 +76,13 @@ def _run_stage2_window(
     load_multiplier: float,
     method: str,
     placement: PlacementDecisionState,
+    solver_backend: SolverBackend = SolverBackend.HIGHS,
 ) -> WindowResult:
     instance = scale_instance_load(base, load_multiplier)
     start = time.perf_counter()
-    feasible, breakdown, residual = solve_routing_lp(instance, placement)
+    feasible, breakdown, residual = solve_routing_lp(
+        instance, placement, solver_backend,
+    )
     elapsed = time.perf_counter() - start
 
     if breakdown is None:
@@ -109,6 +115,7 @@ def run_rolling_horizon(
     seed: int = 37,
     milp_time_limit: float | None = None,
     agh_seeds: int = 1,
+    solver_backend: SolverBackend = SolverBackend.HIGHS,
 ) -> tuple[list[Stage1Result], list[WindowResult], list[HorizonSummary]]:
     phase1 = GHPhase1Config(budget_fraction=budget_fraction)
     stage1_results: list[Stage1Result] = []
@@ -121,6 +128,7 @@ def run_rolling_horizon(
             base, method, phase1, seed,
             milp_time_limit=milp_time_limit,
             agh_seeds=agh_seeds,
+            solver_backend=solver_backend,
         )
         stage1_results.append(s1)
         print(f"  [{method}] Stage 1 done: cost={s1.total_cost}, "
@@ -136,7 +144,7 @@ def run_rolling_horizon(
             print(f"  [{method}] Window {index+1}/{len(trace)} "
                   f"(load={multiplier:.3f}) ...", end="", flush=True)
             result = _run_stage2_window(
-                base, index, multiplier, method, placement,
+                base, index, multiplier, method, placement, solver_backend,
             )
             method_results.append(result)
             per_window.append(result)

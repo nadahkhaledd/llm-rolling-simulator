@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=37)
     parser.add_argument("--time-limit", type=float, default=None, help="MILP Stage-1 time limit (seconds)")
     parser.add_argument("--agh-seeds", type=int, default=10, help="number of AGH random seeds (multi-seed search)")
+    parser.add_argument("--solver", choices=["highs", "gurobi"], default="highs", help="MILP solver backend")
     parser.add_argument("--out-dir", type=str, default="out")
     return parser
 
