@@ -28,7 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--budget-fraction", type=float, default=0.8)
     parser.add_argument("--seed", type=int, default=37)
-    parser.add_argument("--time-limit", type=float, default=None, help="MILP time limit per window (seconds)")
+    parser.add_argument("--time-limit", type=float, default=None, help="MILP Stage-1 time limit (seconds)")
+    parser.add_argument("--agh-seeds", type=int, default=10, help="number of AGH random seeds (multi-seed search)")
     parser.add_argument("--out-dir", type=str, default="out")
     return parser
 
