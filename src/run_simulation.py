@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from cli import build_base_instance, build_output_paths, build_parser
+from llm_resource_allocation.optimization.solver import SolverBackend
 from simulator import (
     busiest_windows,
     load_trace_from_azure_csv,
@@ -41,6 +42,9 @@ def main() -> None:
     print(f"Methods       : {', '.join(args.methods)}")
     if "agh" in args.methods:
         print(f"AGH seeds     : {args.agh_seeds}")
+    backend = SolverBackend.GUROBI if args.solver == "gurobi" else SolverBackend.HIGHS
+    if "milp" in args.methods:
+        print(f"Solver        : {backend.name}")
     print("Running ...")
 
     stage1_results, per_window, summaries = run_rolling_horizon(
@@ -48,6 +52,7 @@ def main() -> None:
         budget_fraction=args.budget_fraction, seed=args.seed,
         milp_time_limit=args.time_limit,
         agh_seeds=args.agh_seeds,
+        solver_backend=backend,
     )
 
     run_label, window_csv, summary_csv = build_output_paths(args, dimensions, len(trace))

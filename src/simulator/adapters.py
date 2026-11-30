@@ -67,12 +67,13 @@ def _stage1_milp(
     seed: int,
     *,
     milp_time_limit: float | None = None,
+    solver_backend: SolverBackend = SolverBackend.HIGHS,
     **_kwargs,
 ) -> tuple[bool, ObjectiveBreakdown | None, PlacementDecisionState | None]:
-    solver_cfg = SolverConfig(backend=SolverBackend.HIGHS)
+    solver_cfg = SolverConfig(backend=solver_backend)
     if milp_time_limit is not None:
         solver_cfg = SolverConfig(
-            backend=SolverBackend.HIGHS,
+            backend=solver_backend,
             time_limit_seconds=milp_time_limit,
         )
     run = execute_and_record_pdm_run(PdmProblemData(instance), solver_cfg)
