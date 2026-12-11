@@ -1,8 +1,7 @@
 """Stage-2 routing LP: fix deployment, re-optimize routing only.
 
-Given a Stage-1 deployment (y, z, q, w), builds the full Pyomo P_DM model
-on the scaled instance, fixes deployment variables, and solves the resulting
-LP for routing fractions (x), unmet demand (u), and auxiliary products (v).
+Given a Stage-1 deployment (y, z, q, w), reuses the operational constraints
+of P_DM on the scaled instance and minimizes delay and unmet-demand penalties.
 """
 
 from __future__ import annotations
@@ -23,7 +22,15 @@ from llm_resource_allocation.optimization.solver import (
     require_solver_incumbent,
     solve_pyomo_model,
 )
-from llm_resource_allocation.validation.placement import validate_placement
+from llm_resource_allocation.validation.objective_comparison import ObjectiveComparison
+from llm_resource_allocation.validation.placement import ConstraintFamily, validate_placement
+
+
+_STAGE1_ONLY_CONSTRAINTS = (
+    ConstraintFamily.BUDGET,
+    ConstraintFamily.GPU_MEMORY,
+    ConstraintFamily.STORAGE_CAPACITY,
+)
 
 
 def _fix_deployment(model: object, deployment: PlacementDecisionState) -> None:
@@ -55,6 +62,10 @@ def solve_routing_lp(
     problem_data = PdmProblemData(instance)
     model = build_pdm_pyomo_model(problem_data, PaperVersion.V2)
     _fix_deployment(model, deployment)
+    model.budget.deactivate()
+    model.gpu_memory.deactivate()
+    model.storage_capacity.deactivate()
+    model.objective.set_value(model.delay_penalty + model.unmet_penalty)
 
     solver_cfg = SolverConfig(backend=solver_backend)
     solver_result = solve_pyomo_model(model, solver_cfg)
@@ -71,4 +82,15 @@ def solve_routing_lp(
     residual = sum(
         abs(d.signed_residual) for d in report.demand_balance_diagnostics
     )
-    return report.is_feasible, report.objective_breakdown, residual
+    breakdown = report.objective_breakdown
+    if not report.domain_diagnostic.is_valid or breakdown is None:
+        return False, breakdown, residual
+
+    operational_feasible = all(
+        family in _STAGE1_ONLY_CONSTRAINTS for family in report.violated_families
+    )
+    objective_agrees = solver_result.objective_value is not None and ObjectiveComparison(
+        solver_result.objective_value,
+        breakdown.delay_penalty + breakdown.unmet_demand_penalty,
+    ).agrees
+    return operational_feasible and objective_agrees, breakdown, residual
