@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import time
 from dataclasses import replace
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from llm_resource_allocation.algorithms.gh_phase1 import GHPhase1Config
 from llm_resource_allocation.domain.types import ProblemInstance
@@ -10,8 +11,16 @@ from llm_resource_allocation.math.placement import PlacementDecisionState
 from llm_resource_allocation.optimization.solver import SolverBackend
 
 from simulator.adapters import RESIDUAL_TOLERANCE, STAGE1_SOLVERS
-from simulator.models import HorizonSummary, Stage1Result, WindowResult
+from simulator.azure_instance import build_window_instance
+from simulator.models import (
+    HorizonSummary,
+    PerWindowResult,
+    PerWindowSummary,
+    Stage1Result,
+    WindowResult,
+)
 from simulator.routing_optimizer import solve_routing_lp
+from simulator.trace_loader import WindowAggregate
 
 
 def scale_instance_load(
@@ -183,3 +192,126 @@ def _summarize(
         stage1_total_cost=stage1.total_cost,
         stage1_runtime_seconds=stage1.runtime_seconds,
     )
+
+
+def _deployment_hash(placement: PlacementDecisionState) -> str:
+    parts = sorted(
+        f"{k}={v}" for d in (
+            placement.gpu_counts,
+            placement.deployment_indicators,
+            placement.configuration_selectors,
+            placement.admission_indicators,
+        ) for k, v in d.items() if v != 0
+    )
+    return hashlib.md5("|".join(parts).encode()).hexdigest()[:12]
+
+
+def _set_agh_patience(patience: int) -> None:
+    import llm_resource_allocation.algorithms.agh_multistart as _ms
+    _ms.AGH_MAX_CONSECUTIVE_NONIMPROVING_STARTS = patience
+
+
+def run_per_window_protocol(
+    base: ProblemInstance,
+    windows: Sequence[WindowAggregate],
+    type_map: Mapping[str, Sequence[str]],
+    methods: Sequence[str],
+    *,
+    window_minutes: int = 5,
+    budget_fraction: float = 0.8,
+    seed: int = 37,
+    milp_time_limit: float | None = None,
+    agh_seeds: int = 1,
+    patience: int = 100,
+    solver_backend: SolverBackend = SolverBackend.HIGHS,
+    nominal_arrivals: float | None = None,
+) -> tuple[list[PerWindowResult], list[PerWindowSummary]]:
+    phase1 = GHPhase1Config(budget_fraction=budget_fraction)
+
+    if "agh" in methods and patience != 5:
+        _set_agh_patience(patience)
+        print(f"  [agh] patience set to {patience}")
+
+    all_results: list[PerWindowResult] = []
+    summaries: list[PerWindowSummary] = []
+
+    for method in methods:
+        print(f"\n  [{method}] Per-window protocol — {len(windows)} windows")
+
+        incumbent_cost: float | None = None
+        incumbent_placement: PlacementDecisionState | None = None
+        incumbent_hash = ""
+        method_results: list[PerWindowResult] = []
+        changes = 0
+
+        for w_idx, window in enumerate(windows):
+            instance = build_window_instance(
+                window, base, type_map, window_minutes,
+                nominal_arrivals=nominal_arrivals,
+            )
+
+            print(f"  [{method}] Window {w_idx + 1}/{len(windows)} "
+                  f"(requests={window.total_requests:.0f}) ...",
+                  end="", flush=True)
+
+            s1, placement = _run_stage1(
+                instance, method, phase1, seed,
+                milp_time_limit=milp_time_limit,
+                agh_seeds=agh_seeds,
+                solver_backend=solver_backend,
+            )
+
+            kept = True
+            current_hash = incumbent_hash
+            if s1.feasible and s1.total_cost is not None and placement is not None:
+                new_hash = _deployment_hash(placement)
+                if incumbent_cost is None or s1.total_cost < incumbent_cost:
+                    incumbent_cost = s1.total_cost
+                    incumbent_placement = placement
+                    incumbent_hash = new_hash
+                    current_hash = new_hash
+                    kept = False
+                    changes += 1
+
+            cost_str = f"${s1.total_cost:.2f}" if s1.total_cost else "N/A"
+            status = "KEPT" if kept else "NEW"
+            print(f" {status} cost={cost_str} time={s1.runtime_seconds:.3f}s")
+
+            result = PerWindowResult(
+                window_index=w_idx,
+                method=method,
+                feasible=s1.feasible,
+                total_cost=s1.total_cost,
+                gpu_rental=s1.gpu_rental,
+                model_storage=s1.model_storage,
+                data_storage=s1.data_storage,
+                delay_penalty=s1.delay_penalty,
+                unmet_penalty=s1.unmet_penalty,
+                runtime_seconds=s1.runtime_seconds,
+                kept_incumbent=kept,
+                deployment_signature=current_hash,
+            )
+            method_results.append(result)
+            all_results.append(result)
+
+        feasible = [r for r in method_results if r.feasible and r.total_cost is not None]
+        costs = [r.total_cost for r in feasible]
+        total_cost = float(sum(costs)) if costs else 0.0
+        mean_cost = total_cost / len(costs) if costs else 0.0
+        runtimes = [r.runtime_seconds for r in method_results]
+        mean_rt = sum(runtimes) / len(runtimes) if runtimes else 0.0
+
+        summaries.append(PerWindowSummary(
+            method=method,
+            windows=len(method_results),
+            feasible_windows=len(feasible),
+            total_cost_sum=total_cost,
+            mean_cost_per_window=mean_cost,
+            mean_runtime_seconds=mean_rt,
+            incumbent_changes=changes,
+        ))
+
+        print(f"  [{method}] Done — {changes} incumbent changes, "
+              f"mean cost=${mean_cost:.4f}")
+
+    return all_results, summaries

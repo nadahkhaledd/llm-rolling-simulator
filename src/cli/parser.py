@@ -32,6 +32,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--agh-seeds", type=int, default=10, help="number of AGH random seeds (multi-seed search)")
     parser.add_argument("--solver", choices=["highs", "gurobi"], default="highs", help="MILP solver backend")
     parser.add_argument("--out-dir", type=str, default="out")
+
+    # Per-window protocol flags
+    parser.add_argument(
+        "--protocol", choices=["static", "per-window"], default="static",
+        help="static = existing rolling horizon; per-window = re-solve every window",
+    )
+    parser.add_argument("--ewma-alpha", type=float, default=0.3, help="EWMA smoothing factor")
+    parser.add_argument("--mip-gap", type=float, default=0.01, help="MILP relative MIP gap (per-window)")
+    parser.add_argument("--patience", type=int, default=100, help="AGH early-stopping threshold")
     return parser
 
 
