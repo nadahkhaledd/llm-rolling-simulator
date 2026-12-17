@@ -35,17 +35,6 @@ def _stage1_agh(
     agh_seeds: int = 1,
     **_kwargs,
 ) -> tuple[bool, ObjectiveBreakdown | None, PlacementDecisionState | None]:
-    """Run AGH with multiple independent seeds, keep the lowest-cost result.
-
-    run_agh() does not expose trial count or early-stopping threshold:
-    - Random start count R is hardcoded via compute_adaptive_agh_random_start_count()
-      (R=20 for scale<=500, down to R=3 for scale>5000).
-    - Early-stopping cutoff is AGH_MAX_CONSECUTIVE_NONIMPROVING_STARTS=5.
-    - GHPhase1Config only has budget_fraction — no trial-related fields.
-    Multi-seed workaround: each seed produces an independent multistart run
-    (8 deterministic + up to R random starts). With N seeds we explore N
-    independent ordering spaces.
-    """
     best_cost: float | None = None
     best: tuple[bool, ObjectiveBreakdown | None, PlacementDecisionState | None] = (
         False, None, None,
